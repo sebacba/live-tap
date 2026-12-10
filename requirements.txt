@@ -1,0 +1,7 @@
+# Python 3.10 (C:\Python310). Versiones fijadas y probadas en esta máquina.
+numpy==2.2.6
+scipy==1.15.3
+sounddevice==0.5.2
+soundfile==0.13.1
+pygame-ce==2.5.5
+pytest==8.3.5
