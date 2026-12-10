@@ -1,0 +1,29 @@
+# Entornos virtuales
+.venv/
+venv/
+env/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# PyInstaller
+build/
+dist/
+*.spec
+
+# Grabaciones de audio (pueden ser pesadas)
+recordings/
+*.wav
+*.flac
+
+# Configuración local del usuario
+config.local.*
+
+# Editor / SO
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
