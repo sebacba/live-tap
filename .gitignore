@@ -14,8 +14,9 @@ build/
 dist/
 *.spec
 
-# Grabaciones de audio (pueden ser pesadas)
+# Grabaciones de audio y WAVs sintéticos (se regeneran con tools/synth_patterns.py)
 recordings/
+data/
 *.wav
 *.flac
 
