@@ -31,7 +31,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="segundos midiendo el ruido al inicio (vivo: 2, archivo: 0)")
     ap.add_argument("--bpm-min", type=float, default=50.0)
     ap.add_argument("--bpm-max", type=float, default=220.0)
-    ap.add_argument("--bias-bpm", type=float, default=120.0, help="tempo 'típico' para resolver la octava")
+    ap.add_argument("--bias-bpm", type=float, default=135.0, help="tempo 'típico' para resolver la octava")
     ap.add_argument("--two-band", action="store_true", help="ODF de dos bandas (más peso al palm mute)")
     return ap
 
@@ -86,7 +86,26 @@ def main(argv: list[str] | None = None) -> int:
     if engine.audio_s > 0:
         print(f"Audio procesado {engine.audio_s:.1f} s · CPU del hilo DSP {engine.cpu_s:.2f} s "
               f"({100 * engine.cpu_s / engine.audio_s:.1f} % de un núcleo) · pérdidas {source.overflows}")
+    report = format_segments(engine.processor.segments.segments)
+    print(report)
+    if recorder is not None:
+        from pathlib import Path
+
+        txt = Path(recorder.path).with_suffix(".tramos.txt")
+        txt.write_text(report + "\n", encoding="utf-8")
+        print(f"Tramos guardados en {txt}")
     return 0
+
+
+def format_segments(segments) -> str:
+    """Tabla de tramos: inicio, duración, BPM promedio y % del tiempo enganchado."""
+    lines = ["Tramos  (inicio · duración · BPM promedio · enganchado)"]
+    if not segments:
+        lines.append("  (ninguno)")
+    for i, seg in enumerate(segments, 1):
+        bpm = f"{seg.bpm:6.1f}" if seg.bpm is not None else "    —"
+        lines.append(f"  #{i:<2} {seg.start:7.1f} s · {seg.duration:5.1f} s · {bpm} BPM · {100 * seg.locked_frac:3.0f} %")
+    return "\n".join(lines)
 
 
 if __name__ == "__main__":

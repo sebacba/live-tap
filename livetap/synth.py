@@ -28,6 +28,11 @@ PATTERNS: dict[str, list[list[Event]]] = {
         _CORCHEAS,
         [(0, 1.0, "open"), (1, 0.8, "open"), (2, 0.0, "rest")],
     ],
+    # negra-corchea-negra-corchea-negra (ataques en 0, 1, 1,5, 2,5 y 3) con
+    # golpes de púa de fuerza pareja: el patrón de las pruebas reales. Cada
+    # ataque cae en la grilla de corcheas y la mitad no cae en una negra, así
+    # que contar cada golpe lleva a marcar el doble del tempo.
+    "ncncn": [[(0, 1.0, "open"), (1, 0.95, "open"), (1.5, 0.95, "open"), (2.5, 0.95, "open"), (3, 0.95, "open")]],
 }
 
 CHORDS = {  # quintas: raíz, quinta, octava (Hz)
@@ -115,11 +120,12 @@ def generate(
     tail_s: float = 1.0,
     level_dbfs: float = -12.0,
 ) -> SynthResult:
-    """``segments``: lista de (bpm, compases). El tempo cambia en el borde del compás."""
+    """``segments``: lista de (bpm, compases) o (bpm, compases, patrón). El
+    tempo cambia en el borde del compás. El patrón ``"pausa"`` es silencio sin
+    beats de referencia (separa tramos: el guitarrista para y vuelve a tocar)."""
     sr = samplerate
     rng = np.random.default_rng(seed)
     bank = _NoteBank(sr, seed)
-    bars = PATTERNS[pattern]
 
     beats: list[float] = []
     numbers: list[int] = []
@@ -127,8 +133,13 @@ def generate(
     events: list[tuple[float, float, str, str]] = []  # (t, acento, tipo, acorde)
     t_bar = lead_in_s
     bar_idx = 0
-    for bpm, n_bars in segments:
+    for seg in segments:
+        bpm, n_bars = seg[0], seg[1]
+        bars = PATTERNS[seg[2] if len(seg) > 2 else pattern] if (len(seg) < 3 or seg[2] != "pausa") else None
         T = 60.0 / bpm
+        if bars is None:
+            t_bar += n_bars * 4 * T
+            continue
         seg_info.append((t_bar, float(bpm)))
         for _ in range(n_bars):
             chord = _PROGRESSION[(bar_idx // 2) % len(_PROGRESSION)]
@@ -191,4 +202,14 @@ def standard_suite(seconds: float = 30.0) -> list[tuple[str, dict]]:
     cases.append(("cambio_90_130", dict(pattern="corcheas", segments=[(90, bars_for(90, 20)), (130, bars_for(130, 20))], seed=7)))
     cases.append(("cambio_140_100", dict(pattern="corcheas", segments=[(140, bars_for(140, 20)), (100, bars_for(100, 20))], seed=8)))
     cases.append(("cambio_negras_80_120", dict(pattern="negras", segments=[(80, bars_for(80, 20)), (120, bars_for(120, 20))], seed=9)))
+    for bpm in PATTERN_TEMPOS:
+        cases.append((f"ncncn_{bpm}", dict(pattern="ncncn", segments=[(bpm, bars_for(bpm, seconds))], seed=bpm + 2)))
+    # dos tramos separados por 6 s de silencio, con tempos distintos: el
+    # segundo tiene que engancharse de cero (sin arrastrar el tempo anterior)
+    cases.append(("tramos_160_105", dict(pattern="ncncn", segments=[
+        (160, bars_for(160, 15)), (60, 1, "pausa"), (105, bars_for(105, 15))], seed=11)))
     return cases
+
+
+# tempos de los sintéticos del patrón real (negra-corchea-negra-corchea-negra)
+PATTERN_TEMPOS = (90, 105, 120, 140, 160, 175)

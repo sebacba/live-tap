@@ -37,6 +37,7 @@ def main(argv=None) -> int:
     ap.add_argument("paths", nargs="*", default=["data/synth"])
     ap.add_argument("--two-band", action="store_true")
     ap.add_argument("--offset-ms", type=float, default=None, help="onset_time_offset en ms")
+    ap.add_argument("--bias-bpm", type=float, default=None, help="centro del sesgo de tempo")
     ap.add_argument("--verbose", "-v", action="store_true")
     args = ap.parse_args(argv)
 
@@ -49,6 +50,8 @@ def main(argv=None) -> int:
         return 1
 
     cfg_kw = {}
+    if args.bias_bpm is not None:
+        cfg_kw["bias_bpm"] = args.bias_bpm
     if args.offset_ms is not None:
         cfg_kw["onset_time_offset_s"] = args.offset_ms / 1000
     print(f"{'archivo':<24} {'F':>5} {'F_lock':>6} {'lock s':>6} {'relock s':>12} {'BPM ref→est':>22} {'off ms':>7} {'1-ok':>5} {'CPU %':>6}")

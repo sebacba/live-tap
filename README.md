@@ -52,14 +52,31 @@ Opciones principales de `python -m livetap`:
 Teclas: `ESPACIO` marca el beat actual como "1" · `D` tira de depuración ·
 `+`/`-` adelanto ±5 ms · `F` pantalla completa · `ESC` salir.
 
+Panel de pruebas (derecha): un **cronómetro** del tramo actual (arranca con el
+primer ataque, se pone verde a los 30 s) y la **lista de tramos** con duración y
+BPM promedio. Un tramo termina tras 1,5 s sin ataques. Al salir, la lista se
+imprime y, si se grabó, se guarda junto al WAV como `*.tramos.txt`.
+
 ## Arquitectura
 
 - **Hilo de audio** (callback PortAudio/ASIO): copia el bloque al ring buffer y nada más.
-- **Hilo DSP** (`livetap/engine.py`): pasa-altos 70 Hz → compuerta de ruido calibrable →
-  flujo espectral (Hann 1024 / hop 256 = 5,3 ms) → picking (mediana móvil, 60 ms mínimo) →
-  tempo por autocorrelación de 6 s con peine armónico (T, 2T, 4T) y sesgo hacia 120 BPM →
-  tracker PLL (ventana ±0,2·T, α 0,3, β 0,05) con estados `ACQUIRING / LOCKED / HOLD` →
-  publica un `Snapshot` inmutable.
+- **Hilo DSP** (`livetap/engine.py`): pasa-altos 70 Hz → compuerta de ruido calibrable
+  (ruido + 12 dB) → flujo espectral (Hann 1024 / hop 256 = 5,3 ms) → picking (mediana móvil,
+  60 ms mínimo; sólo cuentan ataques ≥ 6 dB sobre la compuerta) → tempo por autocorrelación
+  de 8 s (ODF suavizada con σ 20 ms) con peine armónico (T, 2T, 4T) → **elección de la negra
+  por compás**: entre T/2, T y 2T de los mejores picos gana el que hace que 4T (el compás)
+  coincida con la repetición del patrón, penalizando los "beats vacíos" (sin ataque propio) y
+  con sesgo suave hacia 135 BPM → tracker PLL (ventana ±0,2·T, α 0,3, β 0,05) con estados
+  `ACQUIRING / LOCKED / HOLD` → publica un `Snapshot` inmutable.
+- **Enganche**: exige ≥ 4 ataques reales en ~2 s (3,5 períodos en tempos lentos) y el mismo
+  tempo durante 0,5 s, así el ruido inicial no engancha.
+- **Corrección de octava**: ya enganchado, si durante 2 s el puntaje de compás favorece
+  sostenidamente x2 o /2 (ventaja ≥ 8 %), el tracker se re-engancha a esa octava; después
+  hay 6 s de enfriamiento. Bajar a la mitad se bloquea si los beats intermedios tienen
+  ataques propios.
+- **Tramo nuevo = búsqueda nueva**: tras ≥ 1,5 s (o 4 beats) sin ataques, el próximo ataque
+  reinicia tracker y estimador sin arrastrar el período anterior (mismo criterio que la
+  lista de tramos).
 - **Hilo UI** (`livetap/ui/display.py`, pygame-ce): no espera a "detectar" el beat; proyecta
   el beat *predicho* al instante actual del reloj de audio + adelanto configurable.
 - **Reloj maestro**: el índice absoluto de muestra. Archivo y vivo usan la misma interfaz
@@ -73,7 +90,7 @@ livetap/
   synth.py    patrones sintéticos tipo guitarra con ground truth
   evaluation.py  F-measure ±70 ms, tiempo de enganche, BPM
   ui/         ventana pygame
-tools/        list_devices.py, synth_patterns.py, evaluate.py
+tools/        list_devices.py, synth_patterns.py, evaluate.py, eval_real.py (+ real_labels.json)
 tests/        pytest
 ```
 
@@ -81,10 +98,23 @@ tests/        pytest
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest
-.\.venv\Scripts\python.exe tools\synth_patterns.py      # genera data\synth (33 casos)
+.\.venv\Scripts\python.exe tools\synth_patterns.py      # genera data\synth (40 casos)
 .\.venv\Scripts\python.exe tools\evaluate.py            # tabla de métricas
 .\.venv\Scripts\python.exe tools\evaluate.py recordings # tus grabaciones, si tienen .json
+.\.venv\Scripts\python.exe tools\eval_real.py -v        # grabaciones reales etiquetadas
 ```
+
+`tools\real_labels.json` marca, por grabación de `recordings\`, los tramos con su BPM real
+(`✔` = confirmado). `eval_real.py` informa por tramo la mediana de BPM del tracker, si está en
+la octava correcta y el tiempo hasta un enganche correcto (sostenido 2 s), y avisa si engancha
+durante el silencio inicial. Sale con código 1 si algún tramo confirmado falla.
+
+Los sintéticos incluyen `ncncn_*` (negra-corchea-negra-corchea-negra, golpes parejos, de 90 a
+175 BPM) y `tramos_160_105` (dos tramos separados por una pausa).
+
+Tracking de tempo (Iteración 1b) en las grabaciones reales: los tres tramos confirmados
+(≈160, ≈104 y ≈155 BPM) quedan en la octava correcta y enganchan en 2,8–3,9 s, sin enganche
+en silencio. En los sintéticos: F media 0,727 (40 casos), enganche mediana 3,5 s.
 
 Resultados de la Iteración 1 sobre los sintéticos (guitarra Karplus-Strong, jitter ±5 ms):
 
@@ -95,11 +125,14 @@ Resultados de la Iteración 1 sobre los sintéticos (guitarra Karplus-Strong, ji
 
 ### Limitaciones conocidas (para la Iteración 3)
 
-- **Octava**: corcheas a 80 BPM y negras a 160 BPM tienen la misma tasa de ataques; con el
-  sesgo en 120 se leen como 160. Si tocás patrones lentos en corcheas usá
-  `--bias-bpm 90` (pero entonces negras a 160 se leen como 80) o acotá `--bpm-max`.
+- **Octava**: corcheas parejas a 70–90 BPM son idénticas a negras a 140–180 (misma tasa,
+  ningún acento); con el sesgo en 135 se leen al doble. Si tocás patrones lentos en corcheas
+  usá `--bias-bpm 100` (pero entonces rasgueos fuertes a ~160 tardan más en enganchar) o
+  acotá `--bpm-max`.
 - **Síncopa fuerte** (la mitad de los ataques a contratiempo y sin ataque en el 3): engancha
-  la fase al contratiempo. Falla en los 7 tempos del caso sintético `sincopa`.
+  la fase al contratiempo. Falla en 6 de los 7 tempos del caso sintético `sincopa`.
+- El enganche pide 0,5 s de tempo estable y una ventana de 8 s: engancha en ~3,5 s (antes
+  ~2,7 s) y tras un cambio brusco de tempo sin pausa reengancha en ~5,5–6,5 s.
 - El "1" es cíclico: arranca en el primer beat enganchado y se corrige con `ESPACIO`.
 
 ## Plan de iteraciones

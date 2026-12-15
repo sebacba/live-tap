@@ -33,11 +33,22 @@ STATE_TEXT = {
 FLASH_S = 0.12
 STATUS_H = 112  # barra inferior fija
 DEBUG_H = 200  # tira de depuración (encima de la barra)
+PANEL_X = 1010  # panel derecho: cronómetro del tramo y lista de tramos
+TARGET_S = 30.0  # duración objetivo de cada tramo de prueba
 
 
 def _font(size: int, bold: bool = False) -> pygame.font.Font:
     for name in ("segoeui", "arial", "dejavusans"):
         path = pygame.font.match_font(name, bold=bold)
+        if path:
+            return pygame.font.Font(path, size)
+    return pygame.font.Font(None, size)
+
+
+def _mono(size: int) -> pygame.font.Font:
+    """Fuente monoespaciada para que las columnas de la lista queden alineadas."""
+    for name in ("consolas", "couriernew", "dejavusansmono"):
+        path = pygame.font.match_font(name)
         if path:
             return pygame.font.Font(path, size)
     return pygame.font.Font(None, size)
@@ -72,6 +83,8 @@ class Display:
         self.f_mid = _font(40, bold=True)
         self.f_small = _font(22)
         self.f_tiny = _font(16)
+        self.f_timer = _font(54, bold=True)
+        self.f_row = _mono(22)
         clock = pygame.time.Clock()
         self.engine.start()
         running = True
@@ -144,12 +157,50 @@ class Display:
             txt = self.f_big.render("·", True, (60, 62, 72))
             scr.blit(txt, txt.get_rect(center=(W // 2, cy)))
 
+        self._draw_segments(s, now, bottom=big_area_h)
         self._draw_status(s, status_top)
         if self.show_debug:
             self._draw_debug(s, now, top=big_area_h, height=DEBUG_H - 6)
         if self.engine.error is not None:
             msg = self.f_small.render(f"Error de audio: {self.engine.error}", True, BAD)
             scr.blit(msg, (20, 70))
+
+    def _draw_segments(self, s: Snapshot, now: float, bottom: int) -> None:
+        """Cronómetro del tramo en curso y lista de tramos terminados."""
+        scr = self.screen
+        x, w = PANEL_X, W - PANEL_X - 20
+        y = 70
+        scr.blit(self.f_tiny.render("TRAMO ACTUAL", True, MUTED), (x, y))
+        y += 20
+        if s.seg_start is not None:
+            el = max(0.0, now - s.seg_start)
+            col = OK if el >= TARGET_S else FG
+            scr.blit(self.f_timer.render(f"{el:4.0f} s", True, col), (x, y))
+            frac = min(1.0, el / TARGET_S)
+        else:
+            scr.blit(self.f_timer.render("  — s", True, (70, 73, 85)), (x, y))
+            frac = 0.0
+        y += 62
+        pygame.draw.rect(scr, (45, 47, 58), (x, y, w, 8), border_radius=4)
+        if frac > 0:
+            pygame.draw.rect(scr, OK if frac >= 1 else BEAT, (x, y, int(w * frac), 8), border_radius=4)
+        scr.blit(self.f_tiny.render(f"objetivo {TARGET_S:.0f} s", True, MUTED), (x, y + 12))
+        y += 44
+        scr.blit(self.f_tiny.render("TRAMOS  ·  duración  ·  BPM promedio", True, MUTED), (x, y))
+        y += 24
+        row_h = 30
+        max_rows = max(0, (bottom - y - 8) // row_h)
+        segs = s.segments
+        shown = segs[-max_rows:] if max_rows else ()
+        first_idx = len(segs) - len(shown) + 1
+        if not segs:
+            scr.blit(self.f_small.render("(todavía ninguno)", True, (80, 84, 96)), (x, y))
+        for i, seg in enumerate(shown):
+            n = first_idx + i
+            bpm = f"{seg.bpm:5.1f}" if seg.bpm is not None else "   — "
+            txt = f"#{n:<2} {seg.duration:4.0f} s  {bpm}"
+            col = FG if i == len(shown) - 1 else MUTED
+            scr.blit(self.f_row.render(txt, True, col), (x, y + i * row_h))
 
     def _draw_status(self, s: Snapshot, y0: int) -> None:
         scr = self.screen

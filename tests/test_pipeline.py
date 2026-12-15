@@ -32,7 +32,9 @@ def test_distorted_guitar():
 def test_tempo_change_relocks():
     res = generate("corcheas", [(90, bars_for(90, 15)), (130, bars_for(130, 15))], seed=7)
     rep, _ = evaluate(res.audio, res.samplerate, _truth(res), EngineConfig())
-    assert rep.relock_s[1] is not None and rep.relock_s[1] < 6.0, rep
+    # La ventana de tempo es de 8 s (antes 6) para poder ver la repetición del
+    # compás (4T), así que el reenganche tras un cambio brusco tarda algo más.
+    assert rep.relock_s[1] is not None and rep.relock_s[1] < 7.0, rep
     assert abs(rep.bpm_est[1] - 130) < 2.0, rep
 
 

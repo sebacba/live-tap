@@ -1,0 +1,75 @@
+{
+ "_doc": "Etiquetas aproximadas de grabaciones reales (recordings/, no versionadas). Tiempos en s del archivo. confirmed=true: tempo confirmado por el guitarrista. bpm = tempo de la negra; tol = tolerancia relativa. Patrón: negra-corchea-negra-corchea-negra, rasgueo con púa.",
+ "calibrate_s": 2.0,
+ "files": {
+  "sesion-20261210-195649.wav": [
+   {
+    "start": 5.0,
+    "end": 39.0,
+    "bpm": 162,
+    "tol": 0.05,
+    "confirmed": true,
+    "note": "usuario: ~160; la autocorrelación da ~168 en los primeros 4 s y se asienta en 158-163"
+   },
+   {
+    "start": 49.0,
+    "end": 81.0,
+    "bpm": 104,
+    "tol": 0.04,
+    "confirmed": true,
+    "note": "usuario: ~103-107; la autocorrelación da ~101-103 al inicio y ~105 después"
+   },
+   {
+    "start": 89.0,
+    "end": 100.0,
+    "bpm": null,
+    "confirmed": false,
+    "note": "usuario: ~150 hasta ~128 s; la señal muestra pulso de ~0,30 s (98 o 196) en 89-100 s"
+   },
+   {
+    "start": 101.0,
+    "end": 121.0,
+    "bpm": 154,
+    "tol": 0.06,
+    "confirmed": false,
+    "note": "medido (autocorrelación, pulso 0,39 s)"
+   },
+   {
+    "start": 128.0,
+    "end": 145.0,
+    "bpm": 104,
+    "tol": 0.06,
+    "confirmed": true,
+    "note": "usuario: ~104, tocado sin pausa después del tramo de ~154 (que según el usuario dura hasta ~128 s); corcheas parejas (ambiguo con 208). continues: el tramo arranca sin silencio, t0 = start",
+    "continues": true
+   }
+  ],
+  "sesion-20261210-194336.wav": [
+   {
+    "start": 3.0,
+    "end": 52.0,
+    "bpm": null,
+    "confirmed": false,
+    "note": "tempo desconocido (la autocorrelación sugiere ~122)"
+   },
+   {
+    "start": 61.0,
+    "end": 102.0,
+    "bpm": 160,
+    "tol": 0.06,
+    "confirmed": true,
+    "note": "el usuario confirmó ~174 mirando la pantalla, pero el patrón 1-½-1-½-1 se repite cada 1,45-1,55 s: negra ~165 al inicio bajando a ~155 (la octava confirmada es la misma)"
+   },
+   {
+    "start": 108.0,
+    "end": 124.0,
+    "bpm": 127,
+    "confirmed": true,
+    "note": "usuario: ~128 bajando a ~123 (la línea base lo seguía así y se sentía bien); ataques cada ~0,31 s (relación 3:2 con la negra): no confundir con 188/94",
+    "tol": 0.04
+   }
+  ],
+  "sesion-20261210-195236.wav": [],
+  "sesion-20261210-193645.wav": []
+ }
+}

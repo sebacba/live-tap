@@ -24,15 +24,39 @@ class TrackerParams:
     beta: float = 0.05  # corrección de período
     acquire_confidence: float = 0.2  # confianza mínima del tempo para enganchar
     acquire_window_s: float = 4.0  # ODF usada para la adquisición de fase
+    # ODF^p al elegir la fase. p=2 hacía mandar el acento, pero con golpes de
+    # púa parejos (negra-corchea-negra-corchea-negra) dos ataques a
+    # contratiempo le ganaban a tres en tiempo: p=1 cuenta los ataques.
+    phase_power: float = 1.0
     retempo_tolerance: float = 0.08  # diferencia supervisor/tracker que dispara reenganche
     retempo_hold_s: float = 1.5  # ...si se sostiene este tiempo
-    # Salto x2 o /2 del supervisor. Desactivado (inf): la octava del estimador
-    # oscila y seguirla empeora 70 y 180 BPM en los sintéticos.
-    octave_hold_s: float = math.inf
-    # Exigir tempo estable antes de enganchar. 0 = enganchar enseguida: en los
-    # sintéticos esperar 1-2 s empeora (el estimador deriva a la octava mala).
-    acquire_stable_s: float = 0.0
+    # Corrección de octava (x2 o /2) tras enganchar: en cada estimación el
+    # Processor compara el puntaje de octava (repetición del compás, ver
+    # dsp/tempo.py) del período actual con el de su doble y su mitad. Se salta
+    # si, en promedio durante octave_window_s, la alternativa gana por
+    # octave_threshold (relativo) y casi siempre es la misma. Después de un
+    # salto (o de enganchar) se espera octave_cooldown_s: sin oscilar.
+    octave_window_s: float = 2.0
+    octave_threshold: float = 0.08
+    octave_cooldown_s: float = 6.0
+    # Bajar a la mitad de tempo solo si los beats actuales están "vacíos"
+    # (presencia de ataques < este valor, ver TempoEstimator.beat_presence):
+    # es el error de contar cada golpe de púa. Si cada beat tiene ataque, la
+    # mitad solo ganaría por el sesgo o por un patrón de dos compases.
+    octave_half_presence: float = 0.12
+    # Si el supervisor (la estimación de tempo) también elige la alternativa
+    # de forma sostenida, la evidencia es doble: se salta aunque los beats
+    # tengan ataques y con un enfriamiento previo más corto.
+    octave_agree_cooldown_s: float = 2.0
+    # Exigir tempo estable (±4 %) antes de enganchar: con 0,5 s (3 estimaciones)
+    # se descarta la primera estimación de un tramo, hecha con solo 2,5 s de
+    # ODF. Más (1-2 s) retrasa el enganche sin mejorar la octava.
+    acquire_stable_s: float = 0.5
     retempo_confidence: float = 0.3
+    # No enganchar con ruido: hacen falta al menos acquire_min_onsets ataques
+    # en los últimos acquire_onsets_s segundos.
+    acquire_min_onsets: int = 4
+    acquire_onsets_s: float = 2.0
     unmatched_reacquire: int = 8  # onsets fuertes seguidos fuera de ventana -> reenganche
     hold_after_beats: float = 2.0  # sin ataques -> HOLD (inercia)
     dim_after_beats: float = 8.0  # sin ataques -> la UI atenúa el contador
@@ -65,7 +89,11 @@ class BeatTracker:
         self._retempo_kind: str | None = None
         self._stable_ref: tuple[float, float] | None = None
         self._fresh = True  # el próximo enganche empieza a contar desde 1
+        self._recent_onsets: list[float] = []
+        self._octave_block_until = -math.inf
+        self._octave_ev: list[tuple[float, float, float, bool]] = []  # (t, mult, ventaja, ¿supervisor de acuerdo?)
         self.lock_count = 0  # cantidad de (re)enganches
+        self.retempo_events = 0  # reenganches por cambio de tempo (sin pausa)
         self.first_lock_t: float | None = None
 
     # ---- utilidades -----------------------------------------------------
@@ -90,7 +118,7 @@ class BeatTracker:
         # leve suavizado para tolerar jitter humano de ±1 trama; al cuadrado
         # para que manden los ataques más fuertes (el acento del tiempo fuerte)
         # y no la cantidad de ataques (en una síncopa hay tantos a contratiempo).
-        seg = np.convolve(seg, [0.25, 0.5, 0.25], mode="same") ** 2
+        seg = np.convolve(seg, [0.25, 0.5, 0.25], mode="same") ** self.p.phase_power
         seg_t0 = t_now - (n - 1) / fr
         phases = np.arange(0.0, period, 1.0 / fr)
         k = np.arange(int(n / fr / period) + 1)
@@ -108,6 +136,7 @@ class BeatTracker:
         self.next_beat = last_beat + self.period
         while self.next_beat <= t_now:
             self.next_beat += self.period
+        fresh = self._fresh
         if self._fresh:
             self.next_count = 0
             self.downbeat_offset = 0
@@ -118,14 +147,25 @@ class BeatTracker:
         self._retempo_since = None
         self._retempo_kind = None
         self.lock_count += 1
+        self._octave_ev = []
+        # primer enganche de un tramo: la octava se puede corregir enseguida;
+        # tras un reenganche (cambio de tempo, octava) hay que esperar
+        self._octave_block_until = t_now if fresh else t_now + self.p.octave_cooldown_s
         if self.first_lock_t is None:
             self.first_lock_t = t_now
 
     def reset(self) -> None:
+        """Vuelve a ACQUIRING sin recordar el período anterior."""
         self.state = TrackerState.ACQUIRING
         self.period = None
         self.next_beat = None
         self._fresh = True
+        self._stable_ref = None
+        self._retempo_since = None
+        self._retempo_kind = None
+        self._octave_block_until = -math.inf
+        self._octave_ev = []
+        self.unmatched_streak = 0
 
     # ---- PLL --------------------------------------------------------------
     def _on_onset(self, o: Onset) -> None:
@@ -157,22 +197,30 @@ class BeatTracker:
         odf_history: np.ndarray,
     ) -> list[Beat]:
         """Avanza el tracker hasta ``t_now``. Devuelve los beats emitidos."""
+        for o in onsets:
+            self._recent_onsets.append(o.t)
+        cut = t_now - max(self.p.acquire_onsets_s, 8.0)
+        while self._recent_onsets and self._recent_onsets[0] < cut:
+            self._recent_onsets.pop(0)
         if self.state == TrackerState.ACQUIRING:
             for o in onsets:
                 self.last_onset_t = o.t
                 self.strength_level = max(o.strength, self.strength_level * 0.97)
-            recent = (t_now - self.last_onset_t) < 1.5
-            if tempo is not None and tempo.confidence >= self.p.acquire_confidence and recent:
-                # estabilidad: mismo tempo (±4 %) durante acquire_stable_s
-                if self._stable_ref is None or abs(tempo.period / self._stable_ref[0] - 1) > 0.04:
-                    self._stable_ref = (tempo.period, t_now)
-                if t_now - self._stable_ref[1] >= self.p.acquire_stable_s:
-                    self._acquire(t_now, tempo.period, odf_history)
-                    self._stable_ref = None
-                else:
-                    return []
-            else:
+            if tempo is None or tempo.confidence < self.p.acquire_confidence:
                 self._stable_ref = None
+                return []
+            # estabilidad: mismo tempo (±4 %) durante acquire_stable_s
+            if self._stable_ref is None or abs(tempo.period / self._stable_ref[0] - 1) > 0.04:
+                self._stable_ref = (tempo.period, t_now)
+            # ataques reales: al menos acquire_min_onsets en la ventana (que se
+            # estira a 3,5 períodos para tempos lentos) y uno reciente
+            win = max(self.p.acquire_onsets_s, 3.5 * tempo.period)
+            n_recent = sum(1 for x in self._recent_onsets if x >= t_now - win)
+            recent = (t_now - self.last_onset_t) < 1.5 and n_recent >= self.p.acquire_min_onsets
+            if recent and t_now - self._stable_ref[1] >= self.p.acquire_stable_s:
+                self._acquire(t_now, tempo.period, odf_history)
+                self._stable_ref = None
+            else:
                 return []
         else:
             for o in onsets:
@@ -190,6 +238,8 @@ class BeatTracker:
                 kind = "octave"
             else:
                 kind = "tempo"
+            if kind == "octave":  # lo decide octave_update (evidencia de compás)
+                kind = None
             if kind is None:
                 self._retempo_since = None
                 self._retempo_kind = None
@@ -197,9 +247,10 @@ class BeatTracker:
                 if self._retempo_since is None or kind != self._retempo_kind:
                     self._retempo_since = t_now
                     self._retempo_kind = kind
-                hold = self.p.octave_hold_s if kind == "octave" else self.p.retempo_hold_s
+                hold = self.p.retempo_hold_s
                 if t_now - self._retempo_since >= hold:
                     self._acquire(t_now, tempo.period, odf_history)
+                    self.retempo_events += 1
         if self.unmatched_streak >= self.p.unmatched_reacquire and tempo is not None:
             self._acquire(t_now, tempo.period, odf_history)
 
@@ -217,6 +268,63 @@ class BeatTracker:
             self.next_beat += self.period
             self.next_count += 1
         return emitted
+
+    def octave_update(
+        self,
+        t_now: float,
+        scores: dict[float, float],
+        odf_history: np.ndarray,
+        presence: float | None = None,
+        est_mult: float | None = None,
+        presence_half: float | None = None,
+    ) -> bool:
+        """Evidencia de octava de una estimación nueva.
+
+        ``scores``: {multiplicador de tempo: puntaje}, con 1.0 = período actual,
+        2.0 = el doble de tempo, 0.5 = la mitad y, si el estimador eligió otro
+        tempo sin relación de octava (p. ej. 2,5x: un patrón que se repite
+        cada 2,5 negras), también ese. ``presence``: presencia de ataques en
+        los beats actuales. ``est_mult``: tempo elegido por el estimador
+        dividido por el actual. ``presence_half``: presencia de ataques en los
+        beats de la mitad de tempo. Devuelve True si saltó.
+        """
+        if self.state != TrackerState.LOCKED or self.period is None or 1.0 not in scores:
+            return False
+        cur = scores[1.0]
+        alts = {m: s for m, s in scores.items() if m != 1.0 and s is not None}
+        if cur is None or not alts:
+            return False
+        m, s_alt = max(alts.items(), key=lambda kv: kv[1])
+        agree = est_mult is not None and abs(est_mult / m - 1) <= 0.04
+        den = max(abs(s_alt), abs(cur), 1e-3)
+        self._octave_ev.append((t_now, m, (s_alt - cur) / den, agree))
+        w = self.p.octave_window_s
+        while self._octave_ev and self._octave_ev[0][0] < t_now - w:
+            self._octave_ev.pop(0)
+        if self._octave_ev[0][0] > t_now - 0.75 * w:
+            return False
+        n = len(self._octave_ev)
+        same = sum(abs(e[1] / m - 1) <= 0.04 for e in self._octave_ev) / n
+        agreed = sum(e[3] for e in self._octave_ev) / n >= 0.75
+        adv = float(np.mean([e[2] for e in self._octave_ev]))
+        if agreed:
+            blocked = t_now < self._octave_block_until - (self.p.octave_cooldown_s - self.p.octave_agree_cooldown_s)
+        else:
+            blocked = t_now < self._octave_block_until
+        if m == 0.5 and presence is not None and presence >= self.p.octave_half_presence:
+            # los beats actuales tienen ataques: bajar a la mitad solo si
+            # supervisor y compás coinciden y los beats nuevos también tienen
+            # ataques (si no, es un patrón de dos compases, p. ej. silencios)
+            half_ok = presence_half is not None and presence_half >= self.p.octave_half_presence
+            if not (agreed and half_ok):
+                blocked = True
+        if not blocked and same >= 0.75 and adv >= self.p.octave_threshold:
+            self._acquire(t_now, self.period / m, odf_history)
+            self._octave_block_until = t_now + self.p.octave_cooldown_s
+            if all(abs(m / k - 1) > 0.04 for k in (0.5, 2.0)):
+                self.retempo_events += 1  # otra familia de tempo: cambio de tempo
+            return True
+        return False
 
     def resync(self, t: float) -> None:
         """Hace que el beat más cercano a ``t`` sea el "1"."""
